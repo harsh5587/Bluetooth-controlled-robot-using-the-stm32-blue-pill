@@ -1,0 +1,246 @@
+# Bluetooth-Controlled Robot using STM32 Blue Pill
+
+A four-wheel robot built on the STM32F103C8T6 and controlled from a smartphone through an HC-05 Bluetooth module. An SSD1306 OLED shows animated eyes and facial expressions.
+
+## Pin Connections
+
+| Component          | STM32 Pin | Description                 |
+| ------------------ | --------- | --------------------------- |
+| L298N IN1          | PA4       | Right motors, reverse       |
+| L298N IN2          | PA5       | Right motors, forward       |
+| L298N IN3          | PA6       | Left motors, reverse        |
+| L298N IN4          | PA7       | Left motors, forward        |
+| HC-05 TXD          | PA10      | USART1 RX                   |
+| HC-05 RXD          | PA9       | USART1 TX                   |
+| SSD1306 SCL        | PB6       | I2C1 clock                  |
+| SSD1306 SDA        | PB7       | I2C1 data                   |
+
+## Power Connections
+
+| From                     | To                          |
+| ------------------------ | --------------------------- |
+| Battery + (7.4 to 12 V)  | L298N 12V                   |
+| Battery -                | L298N GND                   |
+| L298N 5V (jumper fitted) | Blue Pill 5V and HC-05 VCC  |
+| Blue Pill 3.3V           | SSD1306 VCC                 |
+| All GND pins             | Common ground               |
+
+Keep the ENA and ENB jumpers fitted. Disconnect the L298N 5V wire when powering the Blue Pill over USB.
+
+## Bluetooth Commands (9600 baud)
+
+| Command | Action                  |
+| ------- | ----------------------- |
+| F       | Move forward            |
+| B       | Move backward           |
+| L       | Turn left (200 ms)      |
+| R       | Turn right (200 ms)     |
+| C       | Rotate (1600 ms)        |
+| X       | Stop                    |
+| S       | Change OLED expression  |
+
+Turn angles depend on battery voltage and floor surface, so adjust `TIME_FOR_45` and `TIME_FOR_360` as needed.
+
+## OLED Expressions
+
+Normal (blinks every 3 seconds), happy, sad, angry and sleepy.
+
+## Code (`main.c`)
+
+This needs the SSD1306 library (`ssd1306.h`, `fonts.h`) and the CubeMX-generated project files that configure the USART1 and I2C1 pins.
+
+```c
+#include "main.h"
+#include "ssd1306.h"
+#include "fonts.h"
+#include <stdbool.h>
+
+#define TIME_FOR_45   200
+#define TIME_FOR_360  1600
+
+int lx = 42, ly = 32, rx = 86, ry = 32;
+uint32_t last_blink_time = 0;
+int current_eye_mode = 0;
+
+UART_HandleTypeDef huart1;
+I2C_HandleTypeDef hi2c1;
+
+void SystemClock_Config(void);
+static void MX_GPIO_Init(void);
+static void MX_USART1_UART_Init(void);
+static void MX_I2C1_Init(void);
+void Stop_Motors(void);
+void Execute_Command(char cmd);
+void Update_Eyes(void);
+void Blink_Eyes(void);
+
+int main(void) {
+  HAL_Init();
+  SystemClock_Config();
+  MX_GPIO_Init();
+  MX_USART1_UART_Init();
+  MX_I2C1_Init();
+
+  if (SSD1306_Init() == 0) {
+    HAL_Delay(100);
+    Update_Eyes();
+  }
+
+  uint8_t rx_byte;
+
+  while (1) {
+    if (HAL_UART_Receive(&huart1, &rx_byte, 1, 5) == HAL_OK) {
+      Execute_Command((char)rx_byte);
+    }
+    if (current_eye_mode == 0) {
+      if (HAL_GetTick() - last_blink_time > 3000) {
+        Blink_Eyes();
+        last_blink_time = HAL_GetTick();
+      }
+    }
+  }
+}
+
+void Execute_Command(char cmd) {
+  switch (cmd) {
+    case 'F':
+      HAL_GPIO_WritePin(GPIOA, GPIO_PIN_7 | GPIO_PIN_5, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(GPIOA, GPIO_PIN_6 | GPIO_PIN_4, GPIO_PIN_RESET);
+      break;
+
+    case 'B':
+      HAL_GPIO_WritePin(GPIOA, GPIO_PIN_7 | GPIO_PIN_5, GPIO_PIN_RESET);
+      HAL_GPIO_WritePin(GPIOA, GPIO_PIN_6 | GPIO_PIN_4, GPIO_PIN_SET);
+      break;
+
+    case 'L':
+      HAL_GPIO_WritePin(GPIOA, GPIO_PIN_6 | GPIO_PIN_5, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(GPIOA, GPIO_PIN_7 | GPIO_PIN_4, GPIO_PIN_RESET);
+      HAL_Delay(TIME_FOR_45);
+      Stop_Motors();
+      break;
+
+    case 'R':
+      HAL_GPIO_WritePin(GPIOA, GPIO_PIN_7 | GPIO_PIN_4, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(GPIOA, GPIO_PIN_6 | GPIO_PIN_5, GPIO_PIN_RESET);
+      HAL_Delay(TIME_FOR_45);
+      Stop_Motors();
+      break;
+
+    case 'C':
+      HAL_GPIO_WritePin(GPIOA, GPIO_PIN_7 | GPIO_PIN_4, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(GPIOA, GPIO_PIN_6 | GPIO_PIN_5, GPIO_PIN_RESET);
+      HAL_Delay(TIME_FOR_360);
+      Stop_Motors();
+      break;
+
+    case 'X':
+      Stop_Motors();
+      break;
+
+    case 'S':
+      current_eye_mode = (current_eye_mode + 1) % 5;
+      Update_Eyes();
+      break;
+  }
+}
+
+void Stop_Motors(void) {
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4|GPIO_PIN_5|GPIO_PIN_6|GPIO_PIN_7, GPIO_PIN_RESET);
+}
+
+void Update_Eyes(void) {
+    SSD1306_Fill(0);
+    switch(current_eye_mode) {
+        case 0:
+            SSD1306_DrawRectangle(lx-15, ly-20, 30, 40, 1);
+            SSD1306_DrawRectangle(rx-15, ry-20, 30, 40, 1);
+            break;
+        case 1:
+            SSD1306_DrawCircle(30, 25, 5, 1);
+            SSD1306_DrawCircle(90, 25, 5, 1);
+            SSD1306_DrawLine(40, 45, 50, 55, 1);
+            SSD1306_DrawLine(50, 55, 70, 55, 1);
+            SSD1306_DrawLine(70, 55, 80, 45, 1);
+            break;
+        case 2:
+            SSD1306_DrawCircle(30, 25, 5, 1);
+            SSD1306_DrawCircle(90, 25, 5, 1);
+            SSD1306_DrawLine(40, 55, 50, 45, 1);
+            SSD1306_DrawLine(50, 45, 70, 45, 1);
+            SSD1306_DrawLine(70, 45, 80, 55, 1);
+            break;
+        case 3:
+            SSD1306_DrawLine(20, 20, 40, 30, 1);
+            SSD1306_DrawLine(80, 30, 100, 20, 1);
+            SSD1306_DrawCircle(30, 40, 4, 1);
+            SSD1306_DrawCircle(90, 40, 4, 1);
+            SSD1306_DrawLine(40, 55, 80, 55, 1);
+            break;
+        case 4:
+            SSD1306_DrawLine(25, 25, 35, 25, 1);
+            SSD1306_DrawLine(85, 25, 95, 25, 1);
+            SSD1306_DrawLine(55, 45, 65, 45, 1);
+            SSD1306_DrawLine(65, 45, 55, 55, 1);
+            SSD1306_DrawLine(55, 55, 65, 55, 1);
+            break;
+    }
+    SSD1306_UpdateScreen();
+}
+
+void Blink_Eyes(void) {
+    SSD1306_Fill(0);
+    SSD1306_DrawRectangle(lx-15, ly+10, 30, 4, 1);
+    SSD1306_DrawRectangle(rx-15, ry+10, 30, 4, 1);
+    SSD1306_UpdateScreen();
+    HAL_Delay(60);
+    Update_Eyes();
+}
+
+static void MX_I2C1_Init(void) {
+  hi2c1.Instance = I2C1;
+  hi2c1.Init.ClockSpeed = 400000;
+  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c1.Init.OwnAddress1 = 0;
+  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  HAL_I2C_Init(&hi2c1);
+}
+
+static void MX_USART1_UART_Init(void) {
+  huart1.Instance = USART1;
+  huart1.Init.BaudRate = 9600;
+  huart1.Init.WordLength = UART_WORDLENGTH_8B;
+  huart1.Init.StopBits = UART_STOPBITS_1;
+  huart1.Init.Parity = UART_PARITY_NONE;
+  huart1.Init.Mode = UART_MODE_TX_RX;
+  HAL_UART_Init(&huart1);
+}
+
+static void MX_GPIO_Init(void) {
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4|GPIO_PIN_5|GPIO_PIN_6|GPIO_PIN_7, GPIO_PIN_RESET);
+  GPIO_InitStruct.Pin = GPIO_PIN_4|GPIO_PIN_5|GPIO_PIN_6|GPIO_PIN_7;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+}
+
+void SystemClock_Config(void) {
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_NONE;
+  HAL_RCC_OscConfig(&RCC_OscInitStruct);
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+  HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_0);
+}
+```
